@@ -108,14 +108,58 @@ pub const Parser = struct {
     }
 
     fn string(p: *Parser) Error!Tree {
-        p.pos += 1;
         const string_start = p.pos;
-        var value: std.ArrayList(u8) = .{};
+        p.pos += 1;
+
+        var value: std.ArrayList(u8) = .empty;
         while (p.pos < p.text.len) {
             const c = p.text[p.pos];
+            p.pos += 1;
             switch (c) {
                 '"' => {
-                    return .{.at = string_start, .is = .{ .string = value}};
+                    return .{.at = string_start, .is = .{ .text = try value.toOwnedSlice(p.arena)}};
+                },
+                '\\' => {
+                    const escaped_at = p.pos - 1;
+                    if (p.pos == p.text.len) {
+                        return p.fail(escaped_at, "incomplete escape sequence");
+                    }
+
+                    const escaped = p.text[p.pos];
+                    p.pos += 1;
+
+                    const decoded = switch (escaped) {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        '\\' => '\\',
+                        '"' => '"',
+                        'x' => blk: {
+                            if (p.text.len - p.pos < 2) {
+                                return p.fail(escaped_at, "incompelte hex escape");
+                            }
+
+                            const byte = std.fmt.parseInt(
+                                u8,
+                                p.text[p.pos..p.pos + 2],
+                                16,
+                            ) catch {
+                                return p.fail(escaped_at, "incompelte hex escape");
+                            };
+
+                            if (!std.ascii.isHex(p.text[p.pos]) or
+                                !std.ascii.isHex(p.text[p.pos + 1]))
+                            {
+                                return p.fail(escaped_at, "incompelte hex escape");
+                            }
+
+                            p.pos += 2;
+                            break :blk byte;
+                        },
+                        else => return p.fail(escaped_at, "invalid escaped sequence"),
+                    };
+
+                    try value.append(p.arena, decoded);
                 },
                 else => {
                     try value.append(p.arena, c);
@@ -339,4 +383,33 @@ test "reread" {
         try expect(cases[i].@"0", cases[i].@"1");
         i += 1;
     }
+}
+
+test "parse string" {
+    try expect("\"\"", "\"\"");
+    try expect("\"ciao\"", "\"ciao\"");
+    try expect("\"ciao mondo\"", "\"ciao mondo\"");
+    try expect("\"a\\nb\"", "\"a\\nb\"");
+    try expect("\"a\\\"b\"", "\"a\\\"b\"");
+    try expect("\"a\\\\b\"", "\"a\\\\b\"");
+    try expect("\"\\x41\"", "\"A\"");
+    try expect("\"\\x00\"", "\"\\x00\"");
+    try expect("\"è\"", "\"è\"");
+    try expect("\"a\" \"b\"", "\"a\" \"b\"");
+}
+
+test "decode string" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var p: Parser = .{
+        .arena = arena.allocator(),
+        .text = "\"a\\nb\"",
+    };
+
+    const node = (try p.next()).?;
+
+    try std.testing.expectEqualStrings("a\nb", node.is.text);
+    try std.testing.expectEqual(0, node.at);
+    try std.testing.expectEqual(6, p.pos);
 }
