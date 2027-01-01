@@ -1,0 +1,6 @@
+program    = { expression }
+expression = list | quote | string | number | name
+list       = "(" { expression } ")"
+quite      = "'" expression
+string     = '"' { char | "\" ( "n" | "t" | '"' \ "\" ) } '"'
+comment    = ';' *$
